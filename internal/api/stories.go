@@ -28,8 +28,8 @@ func storyView(st store.Story, loc *time.Location) Story {
 		Clicked: st.Clicked, Ignored: st.Ignored, Missed: st.Missed, MissedNote: st.MissedNote, Briefed: st.BriefedAt != nil,
 		Storyline: st.Storyline,
 	}
-	if st.FollowsBrief != nil {
-		v.UpdateOf = timeString(*st.FollowsBrief)
+	if st.UpdateOf != nil {
+		v.UpdateOf = timeString(*st.UpdateOf)
 	}
 	return v
 }

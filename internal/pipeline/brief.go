@@ -90,13 +90,16 @@ func (p *Pipeline) sendBrief(ctx context.Context, s settings.Settings, b setting
 		return 0, err
 	}
 	// The best stories from any topic, nothing added to fill a topic. Twice
-	// the cap go to the duplicate merge, so there is room left after it.
-	candidates = onePerStoryline(candidates)
+	// the cap go to the duplicate merge, so there is room left after it. One
+	// per storyline is kept after the merge, so a late copy of a sent story
+	// does not push out the storyline's real news.
+	candidates = slices.DeleteFunc(candidates, store.Story.Covered)
 	best := candidates[:min(len(candidates), b.MaxStories*2)]
 	kept, dropped := best, []int64(nil)
 	if model, err := p.model(s); err == nil {
 		kept, dropped = p.mergeDuplicates(ctx, model, best, p.sentBefore(ctx, best))
 	}
+	kept = onePerStoryline(kept)
 	sections := sections(kept[:min(len(kept), b.MaxStories)])
 	title := fmt.Sprintf("%s · %s", b.Name, now.In(s.Location()).Format("Monday 2 January"))
 
@@ -169,16 +172,11 @@ func (p *Pipeline) alerts(ctx context.Context, s settings.Settings) error {
 	return errors.Join(errs...)
 }
 
-// onePerStoryline keeps the best new story of each storyline (list is best
-// first). A story first seen before its storyline last went out in a brief is
-// covered by that brief and left out.
+// onePerStoryline keeps the best story of each storyline (list is best first).
 func onePerStoryline(list []store.Story) []store.Story {
 	seen := map[int64]bool{}
 	var out []store.Story
 	for _, st := range list {
-		if st.FollowsBrief != nil && !st.FirstSeen.After(*st.FollowsBrief) {
-			continue
-		}
 		if st.Storyline != 0 {
 			if seen[st.Storyline] {
 				continue
@@ -196,7 +194,7 @@ func onePerStoryline(list []store.Story) []store.Story {
 func (p *Pipeline) sentBefore(ctx context.Context, list []store.Story) []store.Story {
 	var out []store.Story
 	for _, st := range list {
-		if st.FollowsBrief == nil {
+		if st.UpdateOf == nil {
 			continue
 		}
 		sent, err := p.DB.LastBriefedInStoryline(ctx, st.Storyline)
@@ -350,8 +348,8 @@ func (p *Pipeline) MessageForBrief(ctx context.Context, s settings.Settings, b s
 // moved the score. Dates are in loc.
 func Why(st store.Story, loc *time.Location) string {
 	parts := []string{}
-	if st.FollowsBrief != nil {
-		parts = append(parts, "Update to a story you got "+st.FollowsBrief.In(loc).Format("2 Jan"))
+	if st.UpdateOf != nil {
+		parts = append(parts, "Update to a story you got "+st.UpdateOf.In(loc).Format("2 Jan"))
 	}
 	if st.Reason != "" {
 		parts = append(parts, st.Reason)

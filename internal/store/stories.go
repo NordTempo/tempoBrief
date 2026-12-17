@@ -38,9 +38,20 @@ type Story struct {
 	// Storyline is the id of the oldest story in the ongoing story this one
 	// belongs to; 0 when it stands alone.
 	Storyline int64
-	// FollowsBrief is when another story of its storyline last went out in a
-	// brief before this one did: set, this story is an update to that one.
-	FollowsBrief *time.Time
+	ScoredAt  *time.Time
+	// UpdateOf is when another story of its storyline last went out in a
+	// brief before this one was scored: set, this story is an update to it.
+	UpdateOf *time.Time
+	// StorylineSent is when another story of its storyline last went out in
+	// a brief.
+	StorylineSent *time.Time
+}
+
+// Covered reports a story its storyline's last brief stood in for: it was
+// scored, so it could have gone out, before that brief, and never went out
+// itself.
+func (st Story) Covered() bool {
+	return st.BriefedAt == nil && st.StorylineSent != nil && st.ScoredAt != nil && !st.ScoredAt.After(*st.StorylineSent)
 }
 
 // outletItems selects a story's items that name an outlet: its direct items,
@@ -53,9 +64,10 @@ var storyColumns = `s.id, s.topic, s.title, s.url, s.snippet, s.n_items, s.first
 	s.briefed_at, COALESCE(s.vote, 0), s.clicked_at IS NOT NULL, s.ignored_at IS NOT NULL,
 	s.missed_at IS NOT NULL, COALESCE(s.missed_note, ''),
 	(SELECT json_group_array(source) FROM (SELECT source FROM (`+outletsOf+`) GROUP BY source ORDER BY MIN(id))),
-	COALESCE(s.storyline, 0),
+	COALESCE(s.storyline, 0), s.scored_at,
 	(SELECT MAX(o.briefed_at) FROM stories o WHERE o.storyline = s.storyline AND o.id != s.id AND o.n_items > 0
-		AND o.briefed_at < COALESCE(s.briefed_at, 9223372036854775807))`
+		AND o.briefed_at < s.scored_at),
+	(SELECT MAX(o.briefed_at) FROM stories o WHERE o.storyline = s.storyline AND o.id != s.id AND o.n_items > 0)`
 
 // outletsOf is outletItems for the story in the outer query.
 var outletsOf = fmt.Sprintf(outletItems, "s.id")
@@ -73,16 +85,13 @@ func (s *Store) queryStories(ctx context.Context, where string, args ...any) ([]
 		var llm, briefed sql.NullInt64
 		var taste, score sql.NullFloat64
 		var sources string
-		var follows sql.NullInt64
+		var scored, update, sent sql.NullInt64
 		if err := rows.Scan(&st.ID, &st.Topic, &st.Title, &st.URL, &st.Snippet, &st.NItems, &first, &last,
 			&llm, &taste, &st.TasteN, &score, &st.Summary, &st.Reason, &briefed, &st.Vote, &st.Clicked, &st.Ignored,
-			&st.Missed, &st.MissedNote, &sources, &st.Storyline, &follows); err != nil {
+			&st.Missed, &st.MissedNote, &sources, &st.Storyline, &scored, &update, &sent); err != nil {
 			return nil, err
 		}
-		if follows.Valid {
-			t := time.Unix(follows.Int64, 0)
-			st.FollowsBrief = &t
-		}
+		st.ScoredAt, st.UpdateOf, st.StorylineSent = nullTime(scored), nullTime(update), nullTime(sent)
 		st.FirstSeen, st.LastSeen = time.Unix(first, 0), time.Unix(last, 0)
 		st.LLMScore, st.BriefedAt = nullInt(llm), nullInt(briefed)
 		if taste.Valid {
@@ -447,7 +456,7 @@ func (s *Store) RecordClick(ctx context.Context, id int64) (string, error) {
 // opened nor voted on. Returns how many were marked.
 func (s *Store) MarkIgnored(ctx context.Context, deliveredBefore time.Time) (int, error) {
 	res, err := s.DB.ExecContext(ctx, `UPDATE stories SET ignored_at = ?
-		WHERE briefed_at IS NOT NULL AND briefed_at < ? AND briefed_at >= ?
+		WHERE briefed_at IS NOT NULL AND briefed_at < ? AND briefed_at >= ? AND n_items > 0
 		AND vote IS NULL AND clicked_at IS NULL AND ignored_at IS NULL AND missed_at IS NULL`,
 		s.unix(), deliveredBefore.Unix(), deliveredBefore.Add(-7*24*time.Hour).Unix())
 	if err != nil {
@@ -589,4 +598,12 @@ func (s *Store) CountScored(ctx context.Context, since time.Time) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM stories WHERE scored_at >= ?", since.Unix()).Scan(&n)
 	return n, err
+}
+
+func nullTime(n sql.NullInt64) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := time.Unix(n.Int64, 0)
+	return &t
 }

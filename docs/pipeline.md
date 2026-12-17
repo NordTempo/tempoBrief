@@ -96,12 +96,14 @@ not get them as new headlines day after day.
   not the same broad topic.
 - The stories are joined into one storyline, named by its oldest story. A
   story that bridges two storylines joins them.
-- A brief takes the best new story of each storyline. A story first seen
-  before its storyline last went out is covered by that brief and stays out.
-  A later one goes out as an update; its "why" line starts "Update to a story
-  you got 13 Dec".
-- The Stories list shows a storyline as one row, its best story, with the
-  rest folded under it newest first.
+- A story scored before its storyline last went out could have been in that
+  brief, so the brief covered it and it stays out. One scored later goes out
+  as an update; its "why" line starts "Update to a story you got 13 Dec".
+- A brief takes one story per storyline, its best, after the duplicate merge,
+  so a late copy of a sent story cannot push out the storyline's real news.
+- The Stories list shows a storyline as one row, led by its first story in
+  the list's order, with the rest folded under it newest first. Grouped by
+  topic, it folds within each topic.
 
 ## Scoring
 
@@ -124,9 +126,10 @@ than 3 hours, no brief of that schedule went out since, and tempoBrief was
 installed before the slot (a fresh install never sends an empty brief).
 
 Candidates: scored stories first seen in the last 24 hours, never briefed, at or
-above the minimum, best first, one per storyline ([Storylines](#storylines)).
-The best twice-the-maximum go to the duplicate merge, then the maximum applies,
-whatever the topics. Nothing fills a topic or
+above the minimum, best first, minus those a brief already covered
+([Storylines](#storylines)). The best twice-the-maximum go to the duplicate
+merge, then one per storyline is kept and the maximum applies, whatever the
+topics. Nothing fills a topic or
 the brief: a quiet day sends fewer stories. Topics are ordered by their best
 story. The brief is stored before
 delivery, so the web app and Home Assistant show it even if a channel fails.

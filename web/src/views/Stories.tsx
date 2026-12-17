@@ -26,8 +26,9 @@ type Sort = (typeof SORTS)[number]["key"];
 /**
  * Everything scored, for catching up beyond the brief. The range and score
  * bar pick what is in the list; sort and grouping only order it. Sort and
- * grouping are remembered on the device. A storyline takes one row, its best
- * story, with the rest folded under it.
+ * grouping are remembered on the device. A storyline takes one row, led by
+ * its first story in the list's order, with the rest folded under it.
+ * Grouped by topic, it folds within each topic.
  */
 export function Stories({ signedIn }: { signedIn: boolean }) {
 	const hours = useSignal(24);
@@ -48,7 +49,7 @@ export function Stories({ signedIn }: { signedIn: boolean }) {
 	if (voted.value) params.set("voted", "true");
 	const data = useApi<StoriesResponse>(`/stories?${params}`, 120_000);
 	const stories = data.data?.stories ?? [];
-	const rows = byStoryline(stories);
+	const rows = byStoryline(stories, grouped.value);
 	const storylines = rows.filter((r) => r.more.length > 0).length;
 	const row = (r: Row, showTopic: boolean) => (
 		<StoryItem key={r.lead.id} story={r.lead} showTopic={showTopic} canVote={signedIn}>
@@ -158,19 +159,20 @@ export function Stories({ signedIn }: { signedIn: boolean }) {
 /** A row of the list: a story, and the rest of its storyline newest first. */
 type Row = { lead: Story; more: Story[] };
 
-/** One row per storyline, led by its first story in the list's order. */
-function byStoryline(stories: Story[]): Row[] {
+/** One row per storyline (per topic too, when `perTopic`), led by its first story in the list's order. */
+function byStoryline(stories: Story[], perTopic: boolean): Row[] {
 	const rows: Row[] = [];
-	const lines = new Map<number, Row>();
+	const lines = new Map<string, Row>();
 	for (const s of stories) {
-		const line = s.storyline ? lines.get(s.storyline) : undefined;
+		const key = s.storyline ? (perTopic ? `${s.storyline} ${s.topic}` : String(s.storyline)) : "";
+		const line = key ? lines.get(key) : undefined;
 		if (line) {
 			line.more.push(s);
 			continue;
 		}
-		const r = { lead: s, more: [] };
+		const r: Row = { lead: s, more: [] };
 		rows.push(r);
-		if (s.storyline) lines.set(s.storyline, r);
+		if (key) lines.set(key, r);
 	}
 	for (const r of rows) r.more.sort((a, b) => b.firstSeen.localeCompare(a.firstSeen));
 	return rows;

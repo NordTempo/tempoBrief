@@ -226,6 +226,9 @@ func (p *Pipeline) diagnose(s settings.Settings, st store.Story) (MissedCase, []
 	case st.BriefedAt != nil:
 		c, lines = MissedBriefed, []string{fmt.Sprintf("Scored %s and went out in a brief on %s.",
 			score, time.Unix(*st.BriefedAt, 0).In(loc).Format("Mon 2 Jan"))}
+	case st.Covered():
+		c, lines = MissedBriefed, []string{fmt.Sprintf("Scored %s. Another story of the same ongoing story went out in a brief on %s, so this one was not sent again.",
+			score, st.StorylineSent.In(loc).Format("Mon 2 Jan"))}
 	case p.Now().Sub(st.FirstSeen) < briefWindow:
 		c, lines = MissedQueued, []string{fmt.Sprintf("Scored %s, so it is in line for the next %s.", score, strings.ToLower(brief.Name))}
 	default:

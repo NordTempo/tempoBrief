@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -560,5 +561,63 @@ func TestBriefDropsALateCopyOfASentStory(t *testing.T) {
 	st, _ := h.db.Story(ctx, sent)
 	if len(st.Sources) != 2 {
 		t.Fatalf("the sent story should gain the late outlet, got %v", st.Sources)
+	}
+}
+
+func TestUpdateScoredAfterABriefStillGoesOut(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.p.Tick(ctx)
+	h.withItem(t, "The grid fees rise next year", "VG", []float32{0, 0, 0.6, 0.8})
+	h.p.Tick(ctx)
+	start := h.now
+
+	// First seen before the brief, but scored (and linked) only after it:
+	// the brief could not have covered it.
+	h.at(start.Add(time.Hour))
+	update := h.withItem(t, "Parliament votes down the grid fee", "TV 2", []float32{0, 0, 0.5, 0.866})
+	h.at(start.Add(time.Hour + 10*time.Minute))
+	h.briefTitles(t)
+	h.at(start.Add(time.Hour + 20*time.Minute))
+	if err := h.p.score(ctx, mustSettings(t, h.db)); err != nil {
+		t.Fatal(err)
+	}
+
+	h.at(start.Add(12 * time.Hour))
+	if !slices.Contains(h.briefTitles(t), "Parliament votes down the grid fee") {
+		t.Fatal("an update scored after the last brief should go out in the next one")
+	}
+	st, _ := h.db.Story(ctx, update)
+	if why := Why(st, time.UTC); !strings.HasPrefix(why, "Update to a story you got") {
+		t.Fatalf("why should say it is an update, got %q", why)
+	}
+}
+
+func TestLateCopyDoesNotHideTheStorylinesNews(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.p.Tick(ctx)
+	h.withItem(t, "Norse grid warning", "NRK", []float32{0, 0, 0.6, 0.8})
+	h.p.Tick(ctx)
+	h.briefTitles(t)
+
+	// Next day, a real development and a late copy of the sent story. The
+	// copy ranks first; the development must still go out.
+	h.at(h.now.Add(20 * time.Hour))
+	h.withItem(t, "Parliament votes on the grid fee", "TV 2", []float32{0, 0, 0.55, 0.835})
+	h.at(h.now.Add(time.Minute))
+	copied := h.withItem(t, "Norse grid warning, a day late", "Aftenposten", []float32{0, 0, 0.5, 0.866})
+	h.p.Tick(ctx)
+	titles := h.briefTitles(t)
+	if !slices.Contains(titles, "Parliament votes on the grid fee") || slices.ContainsFunc(titles, func(s string) bool { return strings.Contains(s, "Norse") }) {
+		t.Fatalf("want the development and not the copy, got %v", titles)
+	}
+
+	// The merged-away copy was never delivered, so it is not an ignore.
+	if _, err := h.db.MarkIgnored(ctx, h.now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := h.db.Story(ctx, copied); st.Ignored {
+		t.Fatal("a merged-away story should not count as ignored")
 	}
 }

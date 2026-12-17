@@ -246,11 +246,19 @@ func (p *Pipeline) mergeSameEvent(ctx context.Context, answer scoreAnswer, batch
 // bring it along, so two storylines a new story bridges become one.
 func (p *Pipeline) linkStorylines(ctx context.Context, answer scoreAnswer, batch, earlier []store.Story, merged map[int64]int64) {
 	valid := map[int64]bool{}
+	storyline := map[int64]int64{}
 	var u unionFind
 	for _, st := range slices.Concat(batch, earlier) {
 		valid[st.ID] = true
 		if st.Storyline != 0 {
+			storyline[st.ID] = st.Storyline
 			u.union(st.ID, st.Storyline)
+		}
+	}
+	// A story merged into another hands its storyline to the one that kept it.
+	for drop, keep := range merged {
+		if storyline[drop] != 0 {
+			u.union(keep, storyline[drop])
 		}
 	}
 	alive := func(id int64) int64 {

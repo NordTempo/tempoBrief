@@ -40,6 +40,7 @@ func TestItemsFromAggregatorsAreRelays(t *testing.T) {
 	}{
 		{"https://hnrss.org/newest?points=150", []bool{true, true}},
 		{"https://old.reddit.com/r/selfhosted/.rss", []bool{true, true}},
+		{"https://HNRSS.org/frontpage", []bool{true, true}},
 		{"https://tanstack.com/blog/rss.xml", []bool{false, true}},
 	} {
 		items := Items(parsed, tc.feed, "Feed", time.Now())

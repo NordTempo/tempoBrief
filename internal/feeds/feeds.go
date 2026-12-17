@@ -161,7 +161,7 @@ func IsRelayFeed(feedURL string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.TrimPrefix(strings.TrimPrefix(u.Hostname(), "www."), "old.")
+	host := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(u.Hostname()), "www."), "old.")
 	return slices.Contains(relayHosts, host)
 }
 
