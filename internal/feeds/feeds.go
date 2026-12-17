@@ -10,7 +10,9 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -91,14 +93,16 @@ func (f *Fetcher) Fetch(ctx context.Context, feed store.Feed) (Result, error) {
 		LastModified: resp.Header.Get("Last-Modified"),
 		Title:        strings.TrimSpace(parsed.Title),
 		SiteURL:      parsed.Link,
-		Items:        Items(parsed, feed.Title, time.Now()),
+		Items:        Items(parsed, feed.URL, feed.Title, time.Now()),
 	}, nil
 }
 
 // Items converts parsed entries. Entries without a link or title are skipped.
 // The outlet name is feedTitle (what the user calls the feed), or the
-// document's own title when that is empty.
-func Items(parsed *gofeed.Feed, feedTitle string, now time.Time) []store.NewItem {
+// document's own title when that is empty. Items of an aggregator feed are
+// marked as relays: the feed is not the outlet.
+func Items(parsed *gofeed.Feed, feedURL, feedTitle string, now time.Time) []store.NewItem {
+	relay := IsRelayFeed(feedURL)
 	source := strings.TrimSpace(feedTitle)
 	if source == "" {
 		source = strings.TrimSpace(parsed.Title)
@@ -129,10 +133,10 @@ func Items(parsed *gofeed.Feed, feedTitle string, now time.Time) []store.NewItem
 		}
 		item := store.NewItem{
 			GUID: guid, URL: link, Title: title, Snippet: Snippet(body, 600),
-			Source: source, PublishedAt: published,
+			Source: source, PublishedAt: published, Relay: relay || IsAggregator(link),
 		}
 		if pub, rest, ok := aggregatorPublisher(link, title); ok {
-			item.Source, item.Title = pub, rest
+			item.Source, item.Title, item.Relay = pub, rest, false
 		}
 		if item.Snippet == item.Title {
 			item.Snippet = ""
@@ -145,6 +149,20 @@ func Items(parsed *gofeed.Feed, feedTitle string, now time.Time) []store.NewItem
 // IsAggregator reports links that point at an aggregator rather than the article.
 func IsAggregator(link string) bool {
 	return strings.HasPrefix(link, "https://news.google.com/")
+}
+
+// relayHosts are sites whose feeds link to other outlets' articles.
+var relayHosts = []string{"hnrss.org", "news.ycombinator.com", "lobste.rs", "reddit.com"}
+
+// IsRelayFeed reports feeds that collect links to other outlets (Hacker News,
+// Lobsters, Reddit), whose items should not count as an outlet of their own.
+func IsRelayFeed(feedURL string) bool {
+	u, err := url.Parse(feedURL)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(strings.TrimPrefix(u.Hostname(), "www."), "old.")
+	return slices.Contains(relayHosts, host)
 }
 
 var publisherSuffix = regexp.MustCompile(`^(.+) - ([^-]+)$`)

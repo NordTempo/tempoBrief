@@ -17,6 +17,7 @@ Status: in progress, 2026-11-25.
 - [x] Store: schema, migrations, queries.
 - [x] Feeds: conditional fetch, backoff, Google News publishers, OPML.
 - [x] Local embeddings, grouping with average linkage (no centroid drift).
+- [x] Storylines across days, a 48 h event window, aggregator feeds not counted as outlets.
 - [x] Providers: Claude API, OpenAI-compatible, Claude Code CLI, Codex CLI.
 - [x] Scoring with interests, policy, examples and taste.
 - [x] Brief schedules with duplicate check; alerts.

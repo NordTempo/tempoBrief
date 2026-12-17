@@ -4,7 +4,7 @@ import type { StoriesResponse, Story } from "../api/types.gen";
 import { useApi } from "../api/useApi";
 import { StoryItem } from "../components/StoryItem";
 import { ErrorLine, Loading, PageHead, SectionLabel } from "../components/ui";
-import { plural } from "../lib/format";
+import { formatScore, formatSources, formatWhen, plural } from "../lib/format";
 
 const RANGES = [
 	{ hours: 24, label: "24 h" },
@@ -26,7 +26,8 @@ type Sort = (typeof SORTS)[number]["key"];
 /**
  * Everything scored, for catching up beyond the brief. The range and score
  * bar pick what is in the list; sort and grouping only order it. Sort and
- * grouping are remembered on the device.
+ * grouping are remembered on the device. A storyline takes one row, its best
+ * story, with the rest folded under it.
  */
 export function Stories({ signedIn }: { signedIn: boolean }) {
 	const hours = useSignal(24);
@@ -47,6 +48,13 @@ export function Stories({ signedIn }: { signedIn: boolean }) {
 	if (voted.value) params.set("voted", "true");
 	const data = useApi<StoriesResponse>(`/stories?${params}`, 120_000);
 	const stories = data.data?.stories ?? [];
+	const rows = byStoryline(stories);
+	const storylines = rows.filter((r) => r.more.length > 0).length;
+	const row = (r: Row, showTopic: boolean) => (
+		<StoryItem key={r.lead.id} story={r.lead} showTopic={showTopic} canVote={signedIn}>
+			{r.more.length > 0 && <StorylineFold more={r.more} canVote={signedIn} />}
+		</StoryItem>
+	);
 
 	return (
 		<>
@@ -130,33 +138,96 @@ export function Stories({ signedIn }: { signedIn: boolean }) {
 					<p
 						class={`mt-4 pb-2 text-label text-muted ${grouped.value ? "" : "border-line border-b"}`}
 					>
-						{plural(stories.length, "story", "stories")}
+						{plural(rows.length, "story", "stories")}
+						{storylines > 0 && ` · ${plural(storylines, "storyline")}`}
 					</p>
 					{grouped.value
-						? byTopic(stories).map(([t, list]) => (
+						? byTopic(rows).map(([t, list]) => (
 								<section key={t}>
 									<SectionLabel>{t}</SectionLabel>
-									{list.map((s) => (
-										<StoryItem key={s.id} story={s} canVote={signedIn} />
-									))}
+									{list.map((r) => row(r, false))}
 								</section>
 							))
-						: stories.map((s) => <StoryItem key={s.id} story={s} showTopic canVote={signedIn} />)}
+						: rows.map((r) => row(r, true))}
 				</>
 			)}
 		</>
 	);
 }
 
-/** Stories per topic, keeping the list's order. A topic sits where its first story did. */
-function byTopic(stories: Story[]): [string, Story[]][] {
-	const groups = new Map<string, Story[]>();
+/** A row of the list: a story, and the rest of its storyline newest first. */
+type Row = { lead: Story; more: Story[] };
+
+/** One row per storyline, led by its first story in the list's order. */
+function byStoryline(stories: Story[]): Row[] {
+	const rows: Row[] = [];
+	const lines = new Map<number, Row>();
 	for (const s of stories) {
-		const list = groups.get(s.topic);
-		if (list) list.push(s);
-		else groups.set(s.topic, [s]);
+		const line = s.storyline ? lines.get(s.storyline) : undefined;
+		if (line) {
+			line.more.push(s);
+			continue;
+		}
+		const r = { lead: s, more: [] };
+		rows.push(r);
+		if (s.storyline) lines.set(s.storyline, r);
+	}
+	for (const r of rows) r.more.sort((a, b) => b.firstSeen.localeCompare(a.firstSeen));
+	return rows;
+}
+
+/** Rows per topic, keeping the list's order. A topic sits where its first row did. */
+function byTopic(rows: Row[]): [string, Row[]][] {
+	const groups = new Map<string, Row[]>();
+	for (const r of rows) {
+		const list = groups.get(r.lead.topic);
+		if (list) list.push(r);
+		else groups.set(r.lead.topic, [r]);
 	}
 	return [...groups];
+}
+
+/** The rest of a storyline, folded: one line per story, newest first. */
+function StorylineFold({ more, canVote }: { more: Story[]; canVote: boolean }) {
+	const open = useSignal(false);
+	const latest = more[0]?.firstSeen ?? "";
+	return (
+		<>
+			<button
+				type="button"
+				class="flex min-h-11 items-center text-label text-muted hover:text-ink"
+				aria-expanded={open.value}
+				onClick={() => {
+					open.value = !open.value;
+				}}
+			>
+				{more.length} more in this story, latest {formatWhen(latest)} {open.value ? "▴" : "▾"}
+			</button>
+			{open.value && (
+				<ul class="border-line-strong border-l pl-3">
+					{more.map((s) => (
+						<li key={s.id} class="flex gap-3 py-1.5">
+							<span class="num w-18 shrink-0 text-label text-muted">{formatWhen(s.firstSeen)}</span>
+							<span class="min-w-0">
+								<a
+									href={canVote ? `/r/${s.id}` : s.url}
+									target="_blank"
+									rel="noopener"
+									class="hover:text-accent"
+								>
+									{s.title}
+								</a>
+								<span class="text-label text-muted">
+									{" · "}
+									{formatSources(s.sources)} · <span class="num">{formatScore(s.score)}</span>
+								</span>
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</>
+	);
 }
 
 /** A signal kept in localStorage. Stored values `valid` rejects fall back. */

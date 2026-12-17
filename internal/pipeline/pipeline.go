@@ -70,8 +70,12 @@ const (
 	// Entries older than this when first seen are not news any more; this
 	// keeps a new feed's backlog out.
 	maxItemAge = 36 * time.Hour
-	// A story stays open for new items this long after its last item.
+	// A story takes new items for this long after its first one. Later
+	// coverage starts a new story, which scoring merges back (the same event)
+	// or links into its storyline (a new development).
 	storyWindow = 48 * time.Hour
+	// Scoring offers stories this recent as earlier parts of a new one.
+	storylineWindow = 7 * 24 * time.Hour
 	// Stories without reactions are deleted after this.
 	retention = 30 * 24 * time.Hour
 )

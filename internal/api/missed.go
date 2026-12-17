@@ -32,7 +32,7 @@ func (s *Server) reportMissed(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	out := MissedResponse{Story: storyView(rep.Story), Case: string(rep.Case), Lines: rep.Lines}
+	out := MissedResponse{Story: s.storyViewer(r)(rep.Story), Case: string(rep.Case), Lines: rep.Lines}
 	if f := rep.AddedFeed; rep.FeedID != 0 {
 		out.AddedFeed = &AddedFeed{ID: rep.FeedID, URL: f.URL, Title: f.Title, Topic: rep.Story.Topic,
 			HasArticle: f.HasArticle, PerDay: f.PerDay}
@@ -48,8 +48,9 @@ func (s *Server) missedList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := MissedList{Stories: make([]Story, 0, len(list))}
+	view := s.storyViewer(r)
 	for _, st := range list {
-		out.Stories = append(out.Stories, storyView(st))
+		out.Stories = append(out.Stories, view(st))
 	}
 	writeJSON(w, http.StatusOK, out)
 }

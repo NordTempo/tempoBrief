@@ -14,7 +14,7 @@ func TestItemsUsesAggregatorPublisher(t *testing.T) {
 		{Title: "Plain item", Link: "https://nrk.no/a", Description: "<p>Some <b>bold</b> &amp; text</p>"},
 		{Title: "", Link: "https://nrk.no/empty"},
 	}}
-	items := Items(parsed, "", time.Now())
+	items := Items(parsed, "https://news.google.com/rss/search?q=renten", "", time.Now())
 	if len(items) != 2 {
 		t.Fatalf("want 2 items, got %d", len(items))
 	}
@@ -23,6 +23,31 @@ func TestItemsUsesAggregatorPublisher(t *testing.T) {
 	}
 	if items[1].Source != "Google News" || items[1].Snippet != "Some bold & text" || items[1].GUID != "https://nrk.no/a" {
 		t.Fatalf("unexpected plain item: %+v", items[1])
+	}
+	if items[0].Relay || items[1].Relay {
+		t.Fatalf("items with a known outlet are not relays: %+v", items)
+	}
+}
+
+func TestItemsFromAggregatorsAreRelays(t *testing.T) {
+	parsed := &gofeed.Feed{Items: []*gofeed.Item{
+		{Title: "Announcing TanStack Hotkeys 1.0", Link: "https://tanstack.com/blog/hotkeys"},
+		{Title: "No publisher suffix here", Link: "https://news.google.com/rss/articles/xyz"},
+	}}
+	for _, tc := range []struct {
+		feed string
+		want []bool
+	}{
+		{"https://hnrss.org/newest?points=150", []bool{true, true}},
+		{"https://old.reddit.com/r/selfhosted/.rss", []bool{true, true}},
+		{"https://tanstack.com/blog/rss.xml", []bool{false, true}},
+	} {
+		items := Items(parsed, tc.feed, "Feed", time.Now())
+		for i, it := range items {
+			if it.Relay != tc.want[i] {
+				t.Errorf("%s item %d: relay %v, want %v", tc.feed, i, it.Relay, tc.want[i])
+			}
+		}
 	}
 }
 

@@ -83,7 +83,7 @@ func (p *Pipeline) missedByPage(ctx context.Context, s settings.Settings, link, 
 	if err != nil {
 		return MissedReport{}, err
 	}
-	near, err := p.DB.OpenCentroids(ctx, p.Now().Add(-missedLookback))
+	near, err := p.DB.Centroids(ctx, p.Now().Add(-missedLookback))
 	if err != nil {
 		return MissedReport{}, err
 	}

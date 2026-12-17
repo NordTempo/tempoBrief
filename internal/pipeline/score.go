@@ -27,9 +27,10 @@ const (
 	// Most recent votes shown to the model as examples.
 	promptExamples = 12
 	// Scored stories at least this similar to a new one are shown to the
-	// model as possible duplicates. Low on purpose: in this band embeddings
-	// cannot tell the same event from a related one (see docs/pipeline.md), so
-	// the model decides. At most sameEventPerStory per story.
+	// model as possible duplicates or earlier parts of the same storyline.
+	// Low on purpose: in this band embeddings cannot tell the same event from
+	// a related one (see docs/pipeline.md), so the model decides. At most
+	// sameEventPerStory per story.
 	sameEventFloor    = 0.85
 	sameEventPerStory = 3
 )
@@ -44,6 +45,7 @@ type scoreAnswer struct {
 		Summary string `json:"summary"`
 		Reason  string `json:"reason"`
 		SameAs  int64  `json:"sameAs" desc:"id of an earlier or listed story about the same event, else 0"`
+		Follows int64  `json:"follows" desc:"id of an earlier or listed story this one continues with a new development, else 0"`
 	} `json:"stories"`
 }
 
@@ -104,7 +106,7 @@ func (p *Pipeline) scoreBatch(ctx context.Context, model llm.Model, system strin
 		for i, st := range earlier {
 			prev[i] = fmt.Sprintf("earlier id=%d | %s | %s", st.ID, st.Title, st.Summary)
 		}
-		prompt += "\n\nEarlier stories, already scored. Only for sameAs; return no entries for them:\n" + strings.Join(prev, "\n")
+		prompt += "\n\nEarlier stories, already scored. Only for sameAs and follows; return no entries for them:\n" + strings.Join(prev, "\n")
 	}
 	answer, err := llm.Generate[scoreAnswer](ctx, model, system, prompt, "low")
 	if err != nil {
@@ -142,14 +144,15 @@ func (p *Pipeline) scoreBatch(ctx context.Context, model llm.Model, system strin
 	if err := p.DB.SaveScores(ctx, out); err != nil {
 		return 0, err
 	}
-	p.mergeSameEvent(ctx, answer, batch, earlier)
+	merged := p.mergeSameEvent(ctx, answer, batch, earlier)
+	p.linkStorylines(ctx, answer, batch, earlier, merged)
 	return len(out), nil
 }
 
 // sameEventCandidates loads the batch's vectors (the story list query skips
 // them) and the scored stories most similar to each, for the sameAs check.
 func (p *Pipeline) sameEventCandidates(ctx context.Context, batch []store.Story) (map[int64][]float32, []store.Story, error) {
-	open, err := p.DB.OpenCentroids(ctx, p.Now().Add(-scoreWindow-storyWindow))
+	open, err := p.DB.Centroids(ctx, p.Now().Add(-storylineWindow))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -209,7 +212,8 @@ func (p *Pipeline) sameEventCandidates(ctx context.Context, batch []store.Story)
 // mergeSameEvent merges stories the model marked as the same event. Each group
 // keeps its oldest story (the lowest id), which may be one already shown or
 // briefed: a later duplicate of a briefed story is then not briefed again.
-func (p *Pipeline) mergeSameEvent(ctx context.Context, answer scoreAnswer, batch, earlier []store.Story) {
+// It returns where each merged-away story went.
+func (p *Pipeline) mergeSameEvent(ctx context.Context, answer scoreAnswer, batch, earlier []store.Story) map[int64]int64 {
 	valid := map[int64]bool{}
 	for _, st := range batch {
 		valid[st.ID] = true
@@ -217,39 +221,88 @@ func (p *Pipeline) mergeSameEvent(ctx context.Context, answer scoreAnswer, batch
 	for _, st := range earlier {
 		valid[st.ID] = true
 	}
-	// Union-find whose root is the smallest id, so chains and cycles settle.
-	parent := map[int64]int64{}
-	var root func(int64) int64
-	root = func(id int64) int64 {
-		if up, ok := parent[id]; ok && up != id {
-			r := root(up)
-			parent[id] = r
-			return r
-		}
-		return id
-	}
+	var u unionFind
 	for _, a := range answer.Stories {
-		if a.SameAs == 0 || a.SameAs == a.ID || !valid[a.ID] || !valid[a.SameAs] {
-			continue
-		}
-		ra, rb := root(a.ID), root(a.SameAs)
-		if ra != rb {
-			parent[max(ra, rb)] = min(ra, rb)
+		if a.SameAs != 0 && valid[a.ID] && valid[a.SameAs] {
+			u.union(a.ID, a.SameAs)
 		}
 	}
-	groups := map[int64][]int64{}
-	for id := range parent {
-		if r := root(id); r != id {
-			groups[r] = append(groups[r], id)
-		}
-	}
-	for keep, drop := range groups {
+	merged := map[int64]int64{}
+	for keep, drop := range u.groups() {
 		if err := p.DB.MergeStories(ctx, keep, drop); err != nil {
 			p.Log.Warn("merge same event", "err", err)
 			continue
 		}
+		for _, id := range drop {
+			merged[id] = keep
+		}
 		p.Log.Info("merged same event", "keep", keep, "merged", drop)
 	}
+	return merged
+}
+
+// linkStorylines puts stories the model said continue an earlier one into the
+// same storyline, named by its oldest story. Stories already in a storyline
+// bring it along, so two storylines a new story bridges become one.
+func (p *Pipeline) linkStorylines(ctx context.Context, answer scoreAnswer, batch, earlier []store.Story, merged map[int64]int64) {
+	valid := map[int64]bool{}
+	var u unionFind
+	for _, st := range slices.Concat(batch, earlier) {
+		valid[st.ID] = true
+		if st.Storyline != 0 {
+			u.union(st.ID, st.Storyline)
+		}
+	}
+	alive := func(id int64) int64 {
+		if keep, ok := merged[id]; ok {
+			return keep
+		}
+		return id
+	}
+	for _, a := range answer.Stories {
+		if a.Follows != 0 && valid[a.ID] && valid[a.Follows] {
+			u.union(alive(a.ID), alive(a.Follows))
+		}
+	}
+	for root, members := range u.groups() {
+		if err := p.DB.JoinStoryline(ctx, root, append(members, root)); err != nil {
+			p.Log.Warn("link storyline", "err", err)
+		}
+	}
+}
+
+// unionFind groups ids; each group's root is its smallest id, so chains and
+// cycles settle on the oldest story.
+type unionFind map[int64]int64
+
+func (u *unionFind) root(id int64) int64 {
+	if *u == nil {
+		*u = unionFind{}
+	}
+	if up, ok := (*u)[id]; ok && up != id {
+		r := u.root(up)
+		(*u)[id] = r
+		return r
+	}
+	return id
+}
+
+func (u *unionFind) union(a, b int64) {
+	ra, rb := u.root(a), u.root(b)
+	if ra != rb {
+		(*u)[max(ra, rb)] = min(ra, rb)
+	}
+}
+
+// groups maps each root to the other members of its group.
+func (u *unionFind) groups() map[int64][]int64 {
+	out := map[int64][]int64{}
+	for id := range *u {
+		if r := u.root(id); r != id {
+			out[r] = append(out[r], id)
+		}
+	}
+	return out
 }
 
 func describe(st store.Story) string {
@@ -323,7 +376,11 @@ Return one entry per story:
   earlier stories listed after the candidates or from the candidates
   themselves; otherwise 0. The same event means the same incident, release,
   announcement or study, also when written in another language or from
-  another angle. A different event on the same topic is not the same.`,
+  another angle. A different event on the same topic is not the same.
+- follows: when sameAs is 0, the id of a listed story this one continues: a
+  new development in the same ongoing story, such as the reactions to a rate
+  decision or the next step in one court case; otherwise 0. Only the same
+  story, not the same broad topic: two AI model launches do not follow each other.`,
 		strings.TrimSpace(s.Interests), policy, liked, disliked, missed, s.Language, s.Language), nil
 }
 

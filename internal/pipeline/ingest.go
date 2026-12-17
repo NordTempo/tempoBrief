@@ -93,7 +93,7 @@ func (p *Pipeline) cluster(ctx context.Context, _ settings.Settings) error {
 		if err != nil {
 			return err
 		}
-		open, err := p.DB.OpenCentroids(ctx, p.Now().Add(-storyWindow))
+		open, err := p.DB.Centroids(ctx, p.Now().Add(-storyWindow))
 		if err != nil {
 			return err
 		}

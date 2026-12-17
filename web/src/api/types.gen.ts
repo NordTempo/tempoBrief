@@ -90,6 +90,16 @@ export interface Story {
    */
   missedNote: string;
   briefed: boolean;
+  /**
+   * Storyline is the id of the oldest story in the ongoing story this one
+   * belongs to; 0 when it stands alone.
+   */
+  storyline: number /* int64 */;
+  /**
+   * UpdateOf is when another story of its storyline last went out in a
+   * brief before this one; empty when it is not an update.
+   */
+  updateOf: string;
 }
 export interface StoriesResponse {
   stories: Story[];

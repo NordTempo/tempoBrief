@@ -181,6 +181,9 @@ type NewItem struct {
 	Snippet     string
 	Source      string
 	PublishedAt time.Time
+	// Relay marks an item from an aggregator feed: its source is the feed,
+	// not the outlet that published the article.
+	Relay bool
 }
 
 // AddItems stores entries not seen before for this feed. Returns how many were new.
@@ -190,8 +193,8 @@ func (s *Store) AddItems(ctx context.Context, feedID int64, items []NewItem) (in
 		return 0, err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO items(feed_id, guid, url, title, snippet, source, published_at, seen_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(feed_id, guid) DO NOTHING`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO items(feed_id, guid, url, title, snippet, source, published_at, seen_at, relay)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(feed_id, guid) DO NOTHING`)
 	if err != nil {
 		return 0, err
 	}
@@ -199,7 +202,7 @@ func (s *Store) AddItems(ctx context.Context, feedID int64, items []NewItem) (in
 	added := 0
 	now := s.unix()
 	for _, it := range items {
-		res, err := stmt.ExecContext(ctx, feedID, it.GUID, it.URL, it.Title, it.Snippet, it.Source, it.PublishedAt.Unix(), now)
+		res, err := stmt.ExecContext(ctx, feedID, it.GUID, it.URL, it.Title, it.Snippet, it.Source, it.PublishedAt.Unix(), now, it.Relay)
 		if err != nil {
 			return 0, err
 		}
