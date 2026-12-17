@@ -601,12 +601,19 @@ func TestLateCopyDoesNotHideTheStorylinesNews(t *testing.T) {
 	h.p.Tick(ctx)
 	h.briefTitles(t)
 
-	// Next day, a real development and a late copy of the sent story. The
-	// copy ranks first; the development must still go out.
+	// Next day, a real development and two late copies of the sent story, for
+	// a brief of one story. The copies rank first; the development must still
+	// go out.
+	s := mustSettings(t, h.db)
+	s.Briefs[0].MaxStories = 1
+	if err := settings.Save(ctx, h.db, s); err != nil {
+		t.Fatal(err)
+	}
 	h.at(h.now.Add(20 * time.Hour))
 	h.withItem(t, "Parliament votes on the grid fee", "TV 2", []float32{0, 0, 0.55, 0.835})
 	h.at(h.now.Add(time.Minute))
 	copied := h.withItem(t, "Norse grid warning, a day late", "Aftenposten", []float32{0, 0, 0.5, 0.866})
+	h.withItem(t, "Norse grid warning, two days late", "Dagbladet", []float32{0, 0, 0.52, 0.854})
 	h.p.Tick(ctx)
 	titles := h.briefTitles(t)
 	if !slices.Contains(titles, "Parliament votes on the grid fee") || slices.ContainsFunc(titles, func(s string) bool { return strings.Contains(s, "Norse") }) {

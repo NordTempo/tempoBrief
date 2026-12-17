@@ -94,7 +94,7 @@ func (p *Pipeline) sendBrief(ctx context.Context, s settings.Settings, b setting
 	// per storyline is kept after the merge, so a late copy of a sent story
 	// does not push out the storyline's real news.
 	candidates = slices.DeleteFunc(candidates, store.Story.Covered)
-	best := candidates[:min(len(candidates), b.MaxStories*2)]
+	best := bestRows(candidates, b.MaxStories*2)
 	kept, dropped := best, []int64(nil)
 	if model, err := p.model(s); err == nil {
 		kept, dropped = p.mergeDuplicates(ctx, model, best, p.sentBefore(ctx, best))
@@ -170,6 +170,28 @@ func (p *Pipeline) alerts(ctx context.Context, s settings.Settings) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// bestRows returns the stories of the best n rows of the list (best first),
+// where a row is a storyline or a story on its own. A storyline brings all of
+// its stories, so copies of a sent story cannot crowd its real news out.
+func bestRows(list []store.Story, n int) []store.Story {
+	rows := map[int64]bool{}
+	var out []store.Story
+	for _, st := range list {
+		row := st.Storyline
+		if row == 0 {
+			row = -st.ID
+		}
+		if !rows[row] {
+			if len(rows) == n {
+				continue
+			}
+			rows[row] = true
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // onePerStoryline keeps the best story of each storyline (list is best first).

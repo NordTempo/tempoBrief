@@ -127,9 +127,9 @@ installed before the slot (a fresh install never sends an empty brief).
 
 Candidates: scored stories first seen in the last 24 hours, never briefed, at or
 above the minimum, best first, minus those a brief already covered
-([Storylines](#storylines)). The best twice-the-maximum go to the duplicate
-merge, then one per storyline is kept and the maximum applies, whatever the
-topics. Nothing fills a topic or
+([Storylines](#storylines)). The best twice-the-maximum rows go to the
+duplicate merge, where a storyline is one row and brings all its stories, then
+one per storyline is kept and the maximum applies, whatever the topics. Nothing fills a topic or
 the brief: a quiet day sends fewer stories. Topics are ordered by their best
 story. The brief is stored before
 delivery, so the web app and Home Assistant show it even if a channel fails.
