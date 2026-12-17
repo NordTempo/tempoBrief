@@ -90,12 +90,16 @@ func (p *Pipeline) sendBrief(ctx context.Context, s settings.Settings, b setting
 		return 0, err
 	}
 	// The best stories from any topic, nothing added to fill a topic. Twice
-	// the cap go to the duplicate merge, so there is room left after it.
-	best := candidates[:min(len(candidates), b.MaxStories*2)]
+	// the cap go to the duplicate merge, so there is room left after it. One
+	// per storyline is kept after the merge, so a late copy of a sent story
+	// does not push out the storyline's real news.
+	candidates = slices.DeleteFunc(candidates, store.Story.Covered)
+	best := bestRows(candidates, b.MaxStories*2)
 	kept, dropped := best, []int64(nil)
 	if model, err := p.model(s); err == nil {
-		kept, dropped = p.mergeDuplicates(ctx, model, best)
+		kept, dropped = p.mergeDuplicates(ctx, model, best, p.sentBefore(ctx, best))
 	}
+	kept = onePerStoryline(kept)
 	sections := sections(kept[:min(len(kept), b.MaxStories)])
 	title := fmt.Sprintf("%s · %s", b.Name, now.In(s.Location()).Format("Monday 2 January"))
 
@@ -168,6 +172,67 @@ func (p *Pipeline) alerts(ctx context.Context, s settings.Settings) error {
 	return errors.Join(errs...)
 }
 
+// bestRows returns the stories of the best n rows of the list (best first),
+// where a row is a storyline or a story on its own. A storyline brings all of
+// its stories, so copies of a sent story cannot crowd its real news out.
+func bestRows(list []store.Story, n int) []store.Story {
+	rows := map[int64]bool{}
+	var out []store.Story
+	for _, st := range list {
+		row := st.Storyline
+		if row == 0 {
+			row = -st.ID
+		}
+		if !rows[row] {
+			if len(rows) == n {
+				continue
+			}
+			rows[row] = true
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// onePerStoryline keeps the best story of each storyline (list is best first).
+func onePerStoryline(list []store.Story) []store.Story {
+	seen := map[int64]bool{}
+	var out []store.Story
+	for _, st := range list {
+		if st.Storyline != 0 {
+			if seen[st.Storyline] {
+				continue
+			}
+			seen[st.Storyline] = true
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// sentBefore returns, for each update among the stories, the story of its
+// storyline that went out last, so the duplicate check can catch an outlet
+// that ran the same news a day late.
+func (p *Pipeline) sentBefore(ctx context.Context, list []store.Story) []store.Story {
+	var out []store.Story
+	for _, st := range list {
+		if st.UpdateOf == nil {
+			continue
+		}
+		sent, err := p.DB.LastBriefedInStoryline(ctx, st.Storyline)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				p.Log.Warn("storyline lookup", "err", err)
+			}
+			continue
+		}
+		if !slices.ContainsFunc(out, func(o store.Story) bool { return o.ID == sent.ID }) {
+			out = append(out, sent)
+		}
+	}
+	return out
+}
+
 type section struct {
 	topic   string
 	stories []store.Story
@@ -205,19 +270,26 @@ type duplicateAnswer struct {
 // mergeDuplicates catches same-event stories that grouping left apart (the
 // same event in two languages, two phrasings of one accident). Each group is
 // merged into its best-scored story, which then lists every outlet; stories
-// must be sorted best first. On failure the brief goes out without it.
-func (p *Pipeline) mergeDuplicates(ctx context.Context, model llm.Model, list []store.Story) ([]store.Story, []int64) {
-	if len(list) < 2 {
+// must be sorted best first. A group with a story that was already sent is
+// merged into that one and leaves the brief. On failure the brief goes out
+// without it.
+func (p *Pipeline) mergeDuplicates(ctx context.Context, model llm.Model, list, sent []store.Story) ([]store.Story, []int64) {
+	if len(list) == 0 || len(list)+len(sent) < 2 {
 		return list, nil
 	}
-	lines := make([]string, len(list))
-	for i, st := range list {
-		lines[i] = fmt.Sprintf("id=%d | %s | %s", st.ID, st.Title, st.Summary)
+	var lines []string
+	for _, st := range list {
+		lines = append(lines, fmt.Sprintf("id=%d | %s | %s", st.ID, st.Title, st.Summary))
+	}
+	for _, st := range sent {
+		lines = append(lines, fmt.Sprintf("id=%d | %s | %s | already sent", st.ID, st.Title, st.Summary))
 	}
 	answer, err := llm.Generate[duplicateAnswer](ctx, model,
 		`Group the ids of news stories that report the same event: the same incident,
 release, announcement or study, even when written in different languages.
-Different events on the same topic are not duplicates. Return only groups of two or more ids.`,
+Different events on the same topic are not duplicates. Stories marked "already sent"
+went out earlier: group a new story with one only when it reports that same event.
+Return only groups of two or more ids.`,
 		strings.Join(lines, "\n"), "low")
 	if err != nil {
 		p.Log.Warn("duplicate check failed, sending without it", "err", err)
@@ -227,7 +299,7 @@ Different events on the same topic are not duplicates. Return only groups of two
 	var dropped []int64
 	for _, group := range answer.Groups {
 		keep := int64(-1)
-		for _, st := range list {
+		for _, st := range slices.Concat(sent, list) {
 			if slices.Contains(group, st.ID) && !drop[st.ID] {
 				keep = st.ID
 				break
@@ -274,7 +346,7 @@ func (p *Pipeline) message(kind deliver.Kind, title, date string, briefID int64,
 		for _, st := range sec.stories {
 			out.Stories = append(out.Stories, deliver.Story{
 				ID: st.ID, Title: st.Title, Summary: st.Summary, URL: links.Click(st.ID, st.URL), DirectURL: st.URL,
-				Score: deref(st.Score), Sources: st.Sources, Why: Why(st), Vote: st.Vote,
+				Score: deref(st.Score), Sources: st.Sources, Why: Why(st, s.Location()), Vote: st.Vote,
 				UpURL: links.Vote(st.ID, 1), DownURL: links.Vote(st.ID, -1),
 			})
 		}
@@ -293,10 +365,14 @@ func (p *Pipeline) MessageForBrief(ctx context.Context, s settings.Settings, b s
 	return p.message(deliver.KindBrief, b.Title, b.CreatedAt.In(s.Location()).Format("2006-01-02"), b.ID, s, sections(stories)), nil
 }
 
-// Why is the short "why it ranked here" line: the model's reason, plus what
-// taste contributed when it moved the score.
-func Why(st store.Story) string {
+// Why is the short "why it ranked here" line: whether it updates a story the
+// reader already got, the model's reason, and what taste contributed when it
+// moved the score. Dates are in loc.
+func Why(st store.Story, loc *time.Location) string {
 	parts := []string{}
+	if st.UpdateOf != nil {
+		parts = append(parts, "Update to a story you got "+st.UpdateOf.In(loc).Format("2 Jan"))
+	}
 	if st.Reason != "" {
 		parts = append(parts, st.Reason)
 	}

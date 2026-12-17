@@ -1,24 +1,28 @@
 import { useSignal } from "@preact/signals";
+import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { apiSend } from "../api/client";
 import type { Story } from "../api/types.gen";
-import { formatScore, formatSources } from "../lib/format";
+import { formatScore, formatShortDate, formatSources } from "../lib/format";
 
 /**
  * One story as direction A shows it: title, summary, and a quiet meta line
  * (score, outlets, why). Votes sit in a column on the right: two 44 px
  * targets, so they work with a thumb. Tapping the chosen vote again clears it.
  * For the reader, titles open through /r/{id}, so opening a story counts as a
- * signal. Visitors (canVote false) get no votes and plain links.
+ * signal. Visitors (canVote false) get no votes and plain links. `children`
+ * go under the meta line, such as the rest of its storyline.
  */
 export function StoryItem({
 	story,
 	showTopic,
 	canVote,
+	children,
 }: {
 	story: Story;
 	showTopic?: boolean;
 	canVote: boolean;
+	children?: ComponentChildren;
 }) {
 	const vote = useSignal(story.vote);
 	// Follow fresh data: a vote from Discord or email, or logging in after
@@ -73,11 +77,13 @@ export function StoryItem({
 							</button>
 						</>
 					)}
+					{story.updateOf && <> · Update to a story you got {formatShortDate(story.updateOf)}</>}
 					{story.reason && <> · {story.reason}</>}
 					{taste && <span class={taste.up ? "text-good" : "text-bad"}> · {taste.text}</span>}
 				</p>
 				{showSources.value && <p class="mt-1 text-label text-faint">{story.sources.join(", ")}</p>}
 				{failed.value && <p class="mt-1 text-label text-bad">Vote not saved. Try again.</p>}
+				{children}
 			</div>
 			{canVote && (
 				<div class="-mt-1 flex shrink-0 flex-col">

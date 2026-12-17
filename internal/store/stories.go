@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -32,14 +33,44 @@ type Story struct {
 	Missed     bool   // the reader reported it as missed
 	MissedNote string // their reason, if they gave one
 	// Sources are the distinct outlets that carried the story, first one first.
+	// Aggregator feeds count only when no outlet carried it directly.
 	Sources []string
+	// Storyline is the id of the oldest story in the ongoing story this one
+	// belongs to; 0 when it stands alone.
+	Storyline int64
+	ScoredAt  *time.Time
+	// UpdateOf is when another story of its storyline last went out in a
+	// brief before this one was scored: set, this story is an update to it.
+	UpdateOf *time.Time
+	// StorylineSent is when another story of its storyline last went out in
+	// a brief.
+	StorylineSent *time.Time
 }
 
-const storyColumns = `s.id, s.topic, s.title, s.url, s.snippet, s.n_items, s.first_seen, s.last_seen,
+// Covered reports a story its storyline's last brief stood in for: it was
+// scored, so it could have gone out, before that brief, and never went out
+// itself.
+func (st Story) Covered() bool {
+	return st.BriefedAt == nil && st.StorylineSent != nil && st.ScoredAt != nil && !st.ScoredAt.After(*st.StorylineSent)
+}
+
+// outletItems selects a story's items that name an outlet: its direct items,
+// or its aggregator items when it has nothing else. Bind the story id twice.
+const outletItems = `SELECT source, id FROM items WHERE story_id = %[1]s
+	AND (relay = 0 OR NOT EXISTS (SELECT 1 FROM items d WHERE d.story_id = %[1]s AND d.relay = 0))`
+
+var storyColumns = `s.id, s.topic, s.title, s.url, s.snippet, s.n_items, s.first_seen, s.last_seen,
 	s.llm_score, s.taste, COALESCE(s.taste_n, 0), s.score, COALESCE(s.summary, ''), COALESCE(s.reason, ''),
 	s.briefed_at, COALESCE(s.vote, 0), s.clicked_at IS NOT NULL, s.ignored_at IS NOT NULL,
 	s.missed_at IS NOT NULL, COALESCE(s.missed_note, ''),
-	(SELECT json_group_array(source) FROM (SELECT source FROM items WHERE story_id = s.id GROUP BY source ORDER BY MIN(id)))`
+	(SELECT json_group_array(source) FROM (SELECT source FROM (`+outletsOf+`) GROUP BY source ORDER BY MIN(id))),
+	COALESCE(s.storyline, 0), s.scored_at,
+	(SELECT MAX(o.briefed_at) FROM stories o WHERE o.storyline = s.storyline AND o.id != s.id AND o.n_items > 0
+		AND o.briefed_at < s.scored_at),
+	(SELECT MAX(o.briefed_at) FROM stories o WHERE o.storyline = s.storyline AND o.id != s.id AND o.n_items > 0)`
+
+// outletsOf is outletItems for the story in the outer query.
+var outletsOf = fmt.Sprintf(outletItems, "s.id")
 
 func (s *Store) queryStories(ctx context.Context, where string, args ...any) ([]Story, error) {
 	rows, err := s.DB.QueryContext(ctx, "SELECT "+storyColumns+" FROM stories s WHERE "+where, args...)
@@ -54,11 +85,13 @@ func (s *Store) queryStories(ctx context.Context, where string, args ...any) ([]
 		var llm, briefed sql.NullInt64
 		var taste, score sql.NullFloat64
 		var sources string
+		var scored, update, sent sql.NullInt64
 		if err := rows.Scan(&st.ID, &st.Topic, &st.Title, &st.URL, &st.Snippet, &st.NItems, &first, &last,
 			&llm, &taste, &st.TasteN, &score, &st.Summary, &st.Reason, &briefed, &st.Vote, &st.Clicked, &st.Ignored,
-			&st.Missed, &st.MissedNote, &sources); err != nil {
+			&st.Missed, &st.MissedNote, &sources, &st.Storyline, &scored, &update, &sent); err != nil {
 			return nil, err
 		}
+		st.ScoredAt, st.UpdateOf, st.StorylineSent = nullTime(scored), nullTime(update), nullTime(sent)
 		st.FirstSeen, st.LastSeen = time.Unix(first, 0), time.Unix(last, 0)
 		st.LLMScore, st.BriefedAt = nullInt(llm), nullInt(briefed)
 		if taste.Valid {
@@ -127,7 +160,7 @@ const (
 var storyOrder = map[string]string{
 	SortBest:    "s.score DESC, s.n_items DESC, s.first_seen DESC",
 	SortNewest:  "s.first_seen DESC, s.score DESC",
-	SortOutlets: "(SELECT COUNT(DISTINCT source) FROM items WHERE story_id = s.id) DESC, s.score DESC",
+	SortOutlets: "(SELECT COUNT(DISTINCT source) FROM (" + outletsOf + ")) DESC, s.score DESC",
 }
 
 // ListStories returns scored stories in the filter's order.
@@ -218,10 +251,10 @@ type Centroid struct {
 	Vector  []float32
 }
 
-// OpenCentroids returns stories that new items may still join. Merged-away
-// stories are left out.
-func (s *Store) OpenCentroids(ctx context.Context, since time.Time) ([]Centroid, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT id, n_items, centroid FROM stories WHERE last_seen >= ? AND n_items > 0", since.Unix())
+// Centroids returns the vectors of stories first seen since the given time.
+// Merged-away stories are left out.
+func (s *Store) Centroids(ctx context.Context, since time.Time) ([]Centroid, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT id, n_items, centroid FROM stories WHERE first_seen >= ? AND n_items > 0", since.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +456,7 @@ func (s *Store) RecordClick(ctx context.Context, id int64) (string, error) {
 // opened nor voted on. Returns how many were marked.
 func (s *Store) MarkIgnored(ctx context.Context, deliveredBefore time.Time) (int, error) {
 	res, err := s.DB.ExecContext(ctx, `UPDATE stories SET ignored_at = ?
-		WHERE briefed_at IS NOT NULL AND briefed_at < ? AND briefed_at >= ?
+		WHERE briefed_at IS NOT NULL AND briefed_at < ? AND briefed_at >= ? AND n_items > 0
 		AND vote IS NULL AND clicked_at IS NULL AND ignored_at IS NULL AND missed_at IS NULL`,
 		s.unix(), deliveredBefore.Unix(), deliveredBefore.Add(-7*24*time.Hour).Unix())
 	if err != nil {
@@ -456,6 +489,31 @@ func (s *Store) MergeStories(ctx context.Context, keep int64, drop []int64) erro
 		return err
 	}
 	return tx.Commit()
+}
+
+// JoinStoryline puts the stories, and every story of the storylines they
+// were in, into the storyline named by id.
+func (s *Store) JoinStoryline(ctx context.Context, id int64, stories []int64) error {
+	b, _ := json.Marshal(stories)
+	_, err := s.DB.ExecContext(ctx, `UPDATE stories SET storyline = ?
+		WHERE id IN (SELECT value FROM json_each(?))
+		OR storyline IN (SELECT storyline FROM stories WHERE id IN (SELECT value FROM json_each(?)) AND storyline IS NOT NULL)`,
+		id, string(b), string(b))
+	return err
+}
+
+// LastBriefedInStoryline returns the storyline's story that most recently
+// went out in a brief.
+func (s *Store) LastBriefedInStoryline(ctx context.Context, storyline int64) (Story, error) {
+	list, err := s.queryStories(ctx, `s.storyline = ? AND s.briefed_at IS NOT NULL AND s.n_items > 0
+		ORDER BY s.briefed_at DESC, s.id DESC LIMIT 1`, storyline)
+	if err != nil {
+		return Story{}, err
+	}
+	if len(list) == 0 {
+		return Story{}, ErrNotFound
+	}
+	return list[0], nil
 }
 
 // Briefs and alerts.
@@ -540,4 +598,12 @@ func (s *Store) CountScored(ctx context.Context, since time.Time) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM stories WHERE scored_at >= ?", since.Unix()).Scan(&n)
 	return n, err
+}
+
+func nullTime(n sql.NullInt64) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := time.Unix(n.Int64, 0)
+	return &t
 }

@@ -16,26 +16,46 @@ import (
 	"github.com/NordTempo/tempoBrief/internal/store"
 )
 
-func storyView(st store.Story) Story {
+func storyView(st store.Story, loc *time.Location) Story {
 	sources := st.Sources
 	if sources == nil {
 		sources = []string{}
 	}
-	return Story{
+	v := Story{
 		ID: st.ID, Topic: st.Topic, Title: st.Title, URL: st.URL, Summary: st.Summary, Snippet: st.Snippet,
 		Sources: sources, FirstSeen: timeString(st.FirstSeen), Score: st.Score, LLMScore: st.LLMScore,
-		Taste: st.Taste, TasteN: st.TasteN, Reason: st.Reason, Why: pipeline.Why(st), Vote: st.Vote,
+		Taste: st.Taste, TasteN: st.TasteN, Reason: st.Reason, Why: pipeline.Why(st, loc), Vote: st.Vote,
 		Clicked: st.Clicked, Ignored: st.Ignored, Missed: st.Missed, MissedNote: st.MissedNote, Briefed: st.BriefedAt != nil,
+		Storyline: st.Storyline,
 	}
+	if st.UpdateOf != nil {
+		v.UpdateOf = timeString(*st.UpdateOf)
+	}
+	return v
 }
 
 // publicStory drops what only the reader should see from a story shown to a
 // visitor: their reactions, and the taste parts that would reveal them.
-func publicStory(v Story) Story {
-	v.Vote, v.Clicked, v.Ignored, v.Missed, v.MissedNote = 0, false, false, false, ""
-	v.Taste, v.TasteN, v.LLMScore = nil, 0, nil
-	v.Why = v.Reason
-	return v
+func publicStory(st store.Story) store.Story {
+	st.Vote, st.Clicked, st.Ignored, st.Missed, st.MissedNote = 0, false, false, false, ""
+	st.Taste, st.TasteN, st.LLMScore = nil, 0, nil
+	return st
+}
+
+// storyViewer returns how stories show to this request: dates in the
+// reader's time zone, and without the reader's reactions for a visitor.
+func (s *Server) storyViewer(r *http.Request) func(store.Story) Story {
+	loc := time.UTC
+	if st, err := settings.Load(r.Context(), s.DB); err == nil {
+		loc = st.Location()
+	}
+	public := s.public(r)
+	return func(st store.Story) Story {
+		if public {
+			st = publicStory(st)
+		}
+		return storyView(st, loc)
+	}
 }
 
 // GET /api/v1/stories?hours=24&min=0&topic=&q=&voted=true&sort=best|newest|outlets
@@ -65,12 +85,9 @@ func (s *Server) stories(w http.ResponseWriter, r *http.Request) {
 	if out.Topics == nil {
 		out.Topics = []string{}
 	}
+	view := s.storyViewer(r)
 	for _, st := range list {
-		v := storyView(st)
-		if public {
-			v = publicStory(v)
-		}
-		out.Stories = append(out.Stories, v)
+		out.Stories = append(out.Stories, view(st))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -100,7 +117,7 @@ func (s *Server) vote(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, storyView(st))
+	writeJSON(w, http.StatusOK, s.storyViewer(r)(st))
 }
 
 // click records that a delivered story was opened, then redirects to it.
@@ -246,10 +263,10 @@ func (s *Server) writeBrief(w http.ResponseWriter, r *http.Request, b store.Brie
 		ID: b.ID, ScheduleID: b.ScheduleID, Title: b.Title, CreatedAt: timeString(b.CreatedAt),
 		Sections: []BriefSection{}, Deliveries: deliveries(b.Deliveries),
 	}
-	public := s.public(r)
-	if public {
+	if s.public(r) {
 		out.Deliveries = []Delivery{}
 	}
+	view := s.storyViewer(r)
 	index := map[string]int{}
 	for _, st := range stories {
 		i, ok := index[st.Topic]
@@ -258,11 +275,7 @@ func (s *Server) writeBrief(w http.ResponseWriter, r *http.Request, b store.Brie
 			index[st.Topic] = i
 			out.Sections = append(out.Sections, BriefSection{Topic: st.Topic})
 		}
-		v := storyView(st)
-		if public {
-			v = publicStory(v)
-		}
-		out.Sections[i].Stories = append(out.Sections[i].Stories, v)
+		out.Sections[i].Stories = append(out.Sections[i].Stories, view(st))
 	}
 	writeJSON(w, http.StatusOK, out)
 }

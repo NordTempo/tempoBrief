@@ -79,6 +79,12 @@ type Story struct {
 	// MissedNote is the reader's reason, when they reported it as missed.
 	MissedNote string `json:"missedNote"`
 	Briefed    bool   `json:"briefed"`
+	// Storyline is the id of the oldest story in the ongoing story this one
+	// belongs to; 0 when it stands alone.
+	Storyline int64 `json:"storyline"`
+	// UpdateOf is when another story of its storyline last went out in a
+	// brief before this one; empty when it is not an update.
+	UpdateOf string `json:"updateOf"`
 }
 
 type StoriesResponse struct {
